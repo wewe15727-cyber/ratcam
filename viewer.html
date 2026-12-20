@@ -143,6 +143,10 @@
             background: linear-gradient(135deg, #f093fb, #f5576c);
             color: white; 
         }
+        .btn-record {
+            background: linear-gradient(135deg, #eb3349, #f45c43);
+            color: white;
+        }
         .status-bar {
             display: flex; 
             justify-content: space-between; 
@@ -216,7 +220,10 @@
         <div class="controls">
             <button class="btn btn-picture" onclick="takePicture()">📷 Take Picture</button>
             <button class="btn btn-led" id="ledBtn" onclick="toggleLED()">💡 Flash: OFF</button>
+            <button class="btn btn-record" id="recordBtn" onclick="toggleRecording()">🔴 Record to SD</button>
         </div>
+        <div class="fact" id="recordStatus">Recording is off.</div>
+        <div class="fact">Recording requires a FAT32 microSD card. AVI clips are saved in <code>/recordings</code>; each clip stops after 12 minutes. Check Serial Monitor for SD-card errors, then remove the card to play the clips.</div>
         
         <div class="rat-facts">
             <h3>🧠 Did you know?</h3>
@@ -233,6 +240,7 @@
     <script>
         let ws = null;
         let ledOn = false;
+        let recordingRequested = false;
         let frameCount = 0;
         
         // Update clock
@@ -259,6 +267,8 @@
                         onCameraOnline();
                     } else if (msg.type === 'camera-offline') {
                         onCameraOffline();
+                    } else if (msg.type === 'recording-state') {
+                        setRecordingState(msg.recording);
                     }
                 } else {
                     // Binary image data
@@ -327,6 +337,25 @@
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'command', command: 'led', on: ledOn }));
             }
+        }
+
+        function setRecordingState(isRecording) {
+            recordingRequested = isRecording;
+            document.getElementById('recordBtn').textContent = recordingRequested ? '⏹ Stop Recording' : '🔴 Record to SD';
+            document.getElementById('recordStatus').textContent = recordingRequested
+                ? 'Recording requested; confirm [SD] started in Serial Monitor.'
+                : 'Recording is off.';
+        }
+
+        function toggleRecording() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                document.getElementById('recordStatus').textContent = 'Camera connection unavailable; command was not sent.';
+                return;
+            }
+
+            const nextState = !recordingRequested;
+            ws.send(JSON.stringify({ type: 'command', record: nextState }));
+            setRecordingState(nextState);
         }
         
         // Start connection

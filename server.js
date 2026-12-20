@@ -10,7 +10,8 @@ const PORT = process.env.PORT || 3000;
 let latestFrame = null;       // Most recent JPEG frame from camera
 let cameraOnline = false;     // Is camera currently sending frames?
 let lastFrameTime = 0;        // When did we last get a frame?
-let commands = '';            // Pending commands for ESP32 (LED on/off)
+let commands = '';            // Pending command for ESP32
+let recordingRequested = false;
 
 console.log('🐭 Rat Cam Cloud Relay Server');
 console.log('=============================');
@@ -140,6 +141,7 @@ wss.on('connection', (ws, req) => {
     } else {
       ws.send(JSON.stringify({ type: 'camera-offline' }));
     }
+    ws.send(JSON.stringify({ type: 'recording-state', recording: recordingRequested }));
     
     ws.on('message', (message) => {
       // Commands from viewer (LED control, etc.)
@@ -148,6 +150,16 @@ wss.on('connection', (ws, req) => {
         if (data.led !== undefined) {
           commands = data.led ? 'led=on' : 'led=off';
           console.log(`💡 LED ${data.led ? 'ON' : 'OFF'} command queued`);
+        }
+        if (typeof data.record === 'boolean') {
+          recordingRequested = data.record;
+          commands = recordingRequested ? 'record=start' : 'record=stop';
+          console.log(`💾 Recording ${recordingRequested ? 'START' : 'STOP'} command queued`);
+          viewerSockets.forEach((viewer) => {
+            if (viewer.readyState === WebSocket.OPEN) {
+              viewer.send(JSON.stringify({ type: 'recording-state', recording: recordingRequested }));
+            }
+          });
         }
       } catch (e) {
         // Ignore parse errors
