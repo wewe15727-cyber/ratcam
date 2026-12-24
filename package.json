@@ -4,7 +4,9 @@
   "description": "WebSocket relay server for ESP32-CAM Rat Cam - pushes video from ESP32 to browser",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "benchmark": "node benchmark.js",
+    "test": "node --test"
   },
   "dependencies": {
     "express": "^4.18.2",

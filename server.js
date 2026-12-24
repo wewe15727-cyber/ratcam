@@ -1,7 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { WebSocketServer } = require('ws');
+const { WebSocket, WebSocketServer } = require('ws');
 
 // Server configuration
 const PORT = process.env.PORT || 3000;
@@ -10,7 +10,7 @@ const PORT = process.env.PORT || 3000;
 let latestFrame = null;       // Most recent JPEG frame from camera
 let cameraOnline = false;     // Is camera currently sending frames?
 let lastFrameTime = 0;        // When did we last get a frame?
-let commands = '';            // Pending command for ESP32
+const commands = [];          // Pending commands for ESP32
 let recordingRequested = false;
 
 console.log('🐭 Rat Cam Cloud Relay Server');
@@ -42,14 +42,14 @@ const server = http.createServer((req, reqRes) => {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      const frame = Buffer.concat(chunks);
+      const frame = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
       latestFrame = frame;
       cameraOnline = true;
       lastFrameTime = Date.now();
       
       // Broadcast to WebSocket viewers
       viewerSockets.forEach((viewer) => {
-        if (viewer.readyState === WebSocket.OPEN) {
+        if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount === 0) {
           viewer.send(frame);
         }
       });
@@ -62,8 +62,7 @@ const server = http.createServer((req, reqRes) => {
   
   // ESP32-CAM polls for commands
   if (url.pathname === '/camera/commands' && req.method === 'GET') {
-    const cmd = commands;
-    commands = '';  // Clear after reading
+    const cmd = commands.shift();
     reqRes.writeHead(200, { 'Content-Type': 'text/plain' });
     reqRes.end(cmd || 'none');
     return;
@@ -78,10 +77,10 @@ const server = http.createServer((req, reqRes) => {
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString();
       if (body.indexOf('on') >= 0) {
-        commands = 'led=on';
+        commands.push('led=on');
         console.log('💡 LED ON command queued');
       } else {
-        commands = 'led=off';
+        commands.push('led=off');
         console.log('💡 LED OFF command queued');
       }
       reqRes.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -92,8 +91,11 @@ const server = http.createServer((req, reqRes) => {
   
   // Get latest snapshot
   if (url.pathname === '/camera/snapshot' && req.method === 'GET') {
-    if (latestFrame) {
-      reqRes.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    if (latestFrame && Date.now() - lastFrameTime < 15000) {
+      reqRes.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'no-store'
+      });
       reqRes.end(latestFrame);
     } else {
       reqRes.writeHead(503, { 'Content-Type': 'text/plain' });
@@ -147,13 +149,19 @@ wss.on('connection', (ws, req) => {
       // Commands from viewer (LED control, etc.)
       try {
         const data = JSON.parse(message.toString());
-        if (data.led !== undefined) {
-          commands = data.led ? 'led=on' : 'led=off';
-          console.log(`💡 LED ${data.led ? 'ON' : 'OFF'} command queued`);
+        const ledValue = typeof data.led === 'boolean'
+          ? data.led
+          : data.command === 'led' && typeof data.on === 'boolean'
+            ? data.on
+            : undefined;
+        if (ledValue !== undefined) {
+          commands.push(ledValue ? 'led=on' : 'led=off');
+          console.log(`💡 LED ${ledValue ? 'ON' : 'OFF'} command queued`);
+          ws.send(JSON.stringify({ type: 'command-queued', command: 'led', value: ledValue }));
         }
         if (typeof data.record === 'boolean') {
           recordingRequested = data.record;
-          commands = recordingRequested ? 'record=start' : 'record=stop';
+          commands.push(recordingRequested ? 'record=start' : 'record=stop');
           console.log(`💾 Recording ${recordingRequested ? 'START' : 'STOP'} command queued`);
           viewerSockets.forEach((viewer) => {
             if (viewer.readyState === WebSocket.OPEN) {

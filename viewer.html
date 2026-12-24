@@ -222,6 +222,8 @@
             <button class="btn btn-led" id="ledBtn" onclick="toggleLED()">💡 Flash: OFF</button>
             <button class="btn btn-record" id="recordBtn" onclick="toggleRecording()">🔴 Record to SD</button>
         </div>
+        <div class="fact" id="pictureStatus" aria-live="polite">Take a picture to download the latest frame.</div>
+        <div class="fact" id="ledStatus" aria-live="polite">Flash is off.</div>
         <div class="fact" id="recordStatus">Recording is off.</div>
         <div class="fact">Recording requires a FAT32 microSD card. AVI clips are saved in <code>/recordings</code>; each clip stops after 12 minutes. Check Serial Monitor for SD-card errors, then remove the card to play the clips.</div>
         
@@ -254,6 +256,7 @@
             const wsUrl = `${protocol}//${window.location.host}/ws?type=viewer`;
             
             ws = new WebSocket(wsUrl);
+            ws.binaryType = 'blob';
             
             ws.onopen = function() {
                 console.log('Connected to relay server');
@@ -269,6 +272,8 @@
                         onCameraOffline();
                     } else if (msg.type === 'recording-state') {
                         setRecordingState(msg.recording);
+                    } else if (msg.type === 'command-queued' && msg.command === 'led') {
+                        document.getElementById('ledStatus').textContent = `Flash ${msg.value ? 'ON' : 'OFF'} command queued; the camera applies it on its next check.`;
                     }
                 } else {
                     // Binary image data
@@ -303,8 +308,7 @@
         }
         
         function onImageFrame(data) {
-            const blob = new Blob([data]);
-            const url = URL.createObjectURL(blob);
+            const url = URL.createObjectURL(data);
             const stream = document.getElementById('stream');
             stream.src = url;
             stream.style.display = 'block';
@@ -322,21 +326,44 @@
             }
         }
         
-        function takePicture() {
-            // Send command to ESP32 to take a picture
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'command', command: 'capture' }));
+        async function takePicture() {
+            const pictureStatus = document.getElementById('pictureStatus');
+            pictureStatus.textContent = 'Getting the latest camera frame...';
+
+            try {
+                const response = await fetch(`/camera/snapshot?cache=${Date.now()}`, { cache: 'no-store' });
+                if (!response.ok) {
+                    throw new Error(response.status === 503
+                        ? 'No recent camera frame is available. Check that the camera is online.'
+                        : `Picture request failed (${response.status}).`);
+                }
+
+                const image = await response.blob();
+                const imageUrl = URL.createObjectURL(image);
+                const link = document.createElement('a');
+                const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+                link.href = imageUrl;
+                link.download = `ratcam-${timestamp}.jpg`;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(imageUrl), 1000);
+                pictureStatus.textContent = 'Picture downloaded.';
+            } catch (error) {
+                pictureStatus.textContent = error.message || 'Could not download a picture.';
             }
         }
         
         function toggleLED() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                document.getElementById('ledStatus').textContent = 'Relay connection unavailable; flash command was not sent.';
+                return;
+            }
+
             ledOn = !ledOn;
             document.getElementById('ledBtn').textContent = `💡 Flash: ${ledOn ? 'ON' : 'OFF'}`;
-            
-            // Send LED command to ESP32
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'command', command: 'led', on: ledOn }));
-            }
+            document.getElementById('ledStatus').textContent = `Flash ${ledOn ? 'ON' : 'OFF'} requested...`;
+            ws.send(JSON.stringify({ led: ledOn }));
         }
 
         function setRecordingState(isRecording) {
