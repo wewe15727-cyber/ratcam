@@ -12,6 +12,10 @@ let cameraOnline = false;     // Is camera currently sending frames?
 let lastFrameTime = 0;        // When did we last get a frame?
 const commands = [];          // Pending commands for ESP32
 let recordingRequested = false;
+let motionDetectionEnabled = false;
+let motionDetected = false;
+let motionDetectionStatus = 'off';
+let motionEnableCommandPending = false;
 
 console.log('🐭 Rat Cam Cloud Relay Server');
 console.log('=============================');
@@ -46,6 +50,28 @@ const server = http.createServer((req, reqRes) => {
       latestFrame = frame;
       cameraOnline = true;
       lastFrameTime = Date.now();
+
+      const reportedMotionStatus = req.headers['x-ratcam-motion'];
+      if (motionDetectionEnabled && reportedMotionStatus === 'off') {
+        if (!motionEnableCommandPending) {
+          commands.push('motion=on');
+          motionEnableCommandPending = true;
+          console.log('🐾 Movement detection ON command requeued');
+        }
+        if (motionDetected || motionDetectionStatus !== 'clear') {
+          motionDetected = false;
+          motionDetectionStatus = 'clear';
+          broadcastMotionDetectionState();
+        }
+      } else if (motionDetectionEnabled && ['clear', 'detected', 'unavailable'].includes(reportedMotionStatus)) {
+        motionEnableCommandPending = false;
+        const detected = reportedMotionStatus === 'detected';
+        if (motionDetected !== detected || motionDetectionStatus !== reportedMotionStatus) {
+          motionDetected = detected;
+          motionDetectionStatus = reportedMotionStatus;
+          broadcastMotionDetectionState();
+        }
+      }
       
       // Broadcast to WebSocket viewers
       viewerSockets.forEach((viewer) => {
@@ -124,6 +150,22 @@ const server = http.createServer((req, reqRes) => {
 const wss = new WebSocketServer({ server });
 const viewerSockets = new Set();
 
+function getMotionDetectionState() {
+  return {
+    type: 'motion-detection-state',
+    enabled: motionDetectionEnabled,
+    detected: motionDetected,
+    status: motionDetectionStatus
+  };
+}
+
+function broadcastMotionDetectionState() {
+  const message = JSON.stringify(getMotionDetectionState());
+  viewerSockets.forEach((viewer) => {
+    if (viewer.readyState === WebSocket.OPEN) viewer.send(message);
+  });
+}
+
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const type = url.searchParams.get('type');
@@ -144,6 +186,7 @@ wss.on('connection', (ws, req) => {
       ws.send(JSON.stringify({ type: 'camera-offline' }));
     }
     ws.send(JSON.stringify({ type: 'recording-state', recording: recordingRequested }));
+    ws.send(JSON.stringify(getMotionDetectionState()));
     
     ws.on('message', (message) => {
       // Commands from viewer (LED control, etc.)
@@ -168,6 +211,17 @@ wss.on('connection', (ws, req) => {
               viewer.send(JSON.stringify({ type: 'recording-state', recording: recordingRequested }));
             }
           });
+        }
+        if (data.type === 'motion-detection' && typeof data.enabled === 'boolean') {
+          if (motionDetectionEnabled !== data.enabled) {
+            motionDetectionEnabled = data.enabled;
+            motionDetected = false;
+            motionDetectionStatus = motionDetectionEnabled ? 'clear' : 'off';
+            motionEnableCommandPending = motionDetectionEnabled;
+            commands.push(motionDetectionEnabled ? 'motion=on' : 'motion=off');
+            console.log(`🐾 Movement detection ${motionDetectionEnabled ? 'ON' : 'OFF'} command queued`);
+          }
+          broadcastMotionDetectionState();
         }
       } catch (e) {
         // Ignore parse errors
